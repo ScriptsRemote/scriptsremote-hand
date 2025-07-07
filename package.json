@@ -1,0 +1,26 @@
+{
+  "name": "hand-flood-analysis",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "WebGIS HAND flood estimation using Google Earth Engine and Node.js",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/earthengine": "^1.5.22",
+    "@tmcw/togeojson": "^7.1.2",
+    "@turf/simplify": "^7.2.0",
+    "@turf/turf": "^7.2.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "express-fileupload": "^1.5.1",
+    "fs": "^0.0.1-security",
+    "google-auth-library": "^10.1.0",
+    "jszip": "^3.10.1",
+    "path": "^0.12.7",
+    "shpjs": "^6.1.0",
+    "tokml": "^0.4.0",
+    "xmldom": "^0.6.0"
+  }
+}

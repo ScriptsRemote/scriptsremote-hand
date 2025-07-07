@@ -1,0 +1,3 @@
+# Ignora a chave privada da pasta superados
+superados/.private-key.json
+.cache/puppeteer/
