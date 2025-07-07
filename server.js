@@ -112,7 +112,7 @@ app.post('/analyze-buildings', async (req, res) => {
     const floodedBuildings = flooded.reduceRegions({
       collection: buildings,
       reducer: ee.Reducer.sum(),
-      scale: 30,
+      scale: 250,
     });
 
     // Filtra edifícios com valor > 0 (intersectam com inundação)
