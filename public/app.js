@@ -199,3 +199,19 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
 });
+
+// ──────────────── 7. Modal de boas-vindas ───────────────
+document.addEventListener('DOMContentLoaded', () => {
+  const modalShown = localStorage.getItem('hideWelcomeModal');
+  if (!modalShown) {
+    const modal = new bootstrap.Modal(document.getElementById('welcomeModal'));
+    modal.show();
+
+    document.getElementById('welcomeOkBtn').addEventListener('click', () => {
+      if (document.getElementById('dontShowAgain').checked) {
+        localStorage.setItem('hideWelcomeModal', 'true');
+      }
+      modal.hide();
+    });
+  }
+});
