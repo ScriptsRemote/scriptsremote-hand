@@ -18,6 +18,7 @@
     "fs": "^0.0.1-security",
     "google-auth-library": "^10.1.0",
     "jszip": "^3.10.1",
+    "nodemailer": "^7.0.5",
     "path": "^0.12.7",
     "shpjs": "^6.1.0",
     "tokml": "^0.4.0",

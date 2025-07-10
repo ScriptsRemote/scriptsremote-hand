@@ -5,6 +5,36 @@ import fileUpload from 'express-fileupload';
 import { parseUploadedGeometry } from './parseGeometry.js';
 import path from 'path';
 import { authenticateEE, ee } from './gee.js';
+import nodemailer from 'nodemailer';
+
+
+const transporter = nodemailer.createTransport({
+  host: 'smtp.gmail.com',
+  port: 587,
+  secure: false, // ← STARTTLS
+  auth: {
+    user: 'scriptsremotesensing@gmail.com',
+    pass: '***SENHA-REMOVIDA***'  // nunca use sua senha normal! Use senha de app (veja abaixo)
+  }
+});
+
+function sendAccessEmail(name, email) {
+  const mailOptions = {
+    from: 'scriptsremotesensing@gmail.com',
+    to: 'scriptsremotesensing@gmail.com',
+    subject: '📝 Novo acesso à plataforma HAND',
+    text: `Nome: ${name}\nEmail: ${email}\nData: ${new Date().toLocaleString()}`
+  };
+
+  transporter.sendMail(mailOptions, function (error, info) {
+    if (error) {
+      console.error('❌ Erro ao enviar e-mail:', error);
+    } else {
+      console.log('📧 E-mail enviado:', info.response);
+    }
+  });
+}
+
 
 const app = express();
 const PORT = 3000;
@@ -46,7 +76,9 @@ app.post('/upload-geometry', async (req, res) => {
 
 app.post('/analyze-hand', async (req, res) => {
   try {
-    const { geometry, handValue } = req.body;
+    const { geometry, handValue, name, email } = req.body;
+
+    if (name && email) sendAccessEmail(name, email);
 
     if (!geometry || handValue === undefined) {
       return res.status(400).send('❌ Geometria ou valor HAND ausente.');
@@ -106,13 +138,14 @@ app.post('/analyze-buildings', async (req, res) => {
     const flooded = hand.lte(ee.Number(handValue)).selfMask().clip(roi);
 
     const buildings = ee.FeatureCollection("GOOGLE/Research/open-buildings/v3/polygons")
-      .filterBounds(roi);
+      .filterBounds(roi)
+      .map(f => f.setGeometry(f.geometry().simplify(20))); // ← 5m tolerância
 
     // Marca edifícios com valor 1 se sobrepostos à água
     const floodedBuildings = flooded.reduceRegions({
       collection: buildings,
       reducer: ee.Reducer.sum(),
-      scale: 250,
+      scale: 30,
     });
 
     // Filtra edifícios com valor > 0 (intersectam com inundação)

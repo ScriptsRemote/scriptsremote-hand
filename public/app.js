@@ -1,5 +1,6 @@
 // app.js
 
+
 document.addEventListener('DOMContentLoaded', () => {
 
   // ──────────────── 1. Função auxiliar ─────────────────
@@ -113,62 +114,75 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // ──────────────── 5. Botão Analisar HAND ─────────────
+// ──────────────── 5. Botão Analisar HAND ─────────────
   document.getElementById('analyze').addEventListener('click', async () => {
-    const handValue = document.getElementById('hand-value').value;
-    if (!currentGeometry) return alert('⚠️ Desenhe ou envie uma área primeiro.');
-    if (!handValue) return alert('⚠️ Defina um valor de HAND.');
+  const handValue = document.getElementById('hand-value').value;
+  if (!currentGeometry) return alert('⚠️ Desenhe ou envie uma área primeiro.');
+  if (!handValue) return alert('⚠️ Defina um valor de HAND.');
 
-    try {
-      const response = await fetch('/analyze-hand', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ geometry: currentGeometry, handValue: parseFloat(handValue) })
-      });
+  const name = localStorage.getItem('userName');
+  const email = localStorage.getItem('userEmail');
 
-      if (!response.ok) throw new Error(await response.text());
-      const data = await response.json();
+  try {
+    const response = await fetch('/analyze-hand', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        geometry: currentGeometry,
+        handValue: parseFloat(handValue),
+        name,
+        email
+      })
+    });
 
-      document.getElementById('result').innerText =
-        `🌊 Área inundada estimada: ${data.floodedArea_km2} km²`;
+    if (!response.ok) throw new Error(await response.text());
+    const data = await response.json();
 
-      const tileUrl = buildTileUrl(data.mapId);
-      if (window.floodLayer) map.removeLayer(window.floodLayer);
-      window.floodLayer = L.tileLayer(tileUrl, { opacity: 0.6 }).addTo(map);
-      layerControl.addOverlay(window.floodLayer, `Inundação HAND (${handValue} m)`);
+    document.getElementById('result').innerText =
+      `🌊 Área inundada estimada: ${data.floodedArea_km2} km²`;
 
-      const buildingsCard = document.getElementById('buildings-card');
-      const buildingsText = document.getElementById('buildings-count');
-      buildingsCard.style.display = 'block';
-      buildingsText.innerText = '⏳ Calculando...';
+    const tileUrl = buildTileUrl(data.mapId);
+    if (window.floodLayer) map.removeLayer(window.floodLayer);
+    window.floodLayer = L.tileLayer(tileUrl, { opacity: 0.6 }).addTo(map);
+    layerControl.addOverlay(window.floodLayer, `Inundação HAND (${handValue} m)`);
 
-      const buildingsResp = await fetch('/analyze-buildings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ geometry: currentGeometry, handValue: parseFloat(handValue) })
-      });
+    const buildingsCard = document.getElementById('buildings-card');
+    const buildingsText = document.getElementById('buildings-count');
+    buildingsCard.style.display = 'block';
+    buildingsText.innerText = '⏳ Calculando...';
 
-      if (!buildingsResp.ok) {
-        buildingsText.innerText = '⚠️ Erro ao calcular edifícios';
-        return;
-      }
+    const buildingsResp = await fetch('/analyze-buildings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ geometry: currentGeometry, handValue: parseFloat(handValue) })
+    });
 
-      const buildingsData = await buildingsResp.json();
-
-      if (window.buildingsLayer) map.removeLayer(window.buildingsLayer);
-      if (buildingsData.features && buildingsData.features.length > 0) {
-        window.buildingsLayer = L.geoJSON(buildingsData.features, { style: styleRed }).addTo(map);
-        layerControl.addOverlay(window.buildingsLayer, 'Edifícios Atingidos');
-        buildingsText.innerText = `${buildingsData.buildingsAffected.toLocaleString()} edifícios afetados`;
-      } else {
-        buildingsCard.style.display = 'none';
-      }
-
-    } catch (err) {
-      console.error(err);
-      alert(`❌ Erro na análise: ${err.message}`);
+    if (!buildingsResp.ok) {
+      buildingsText.innerText = '⚠️ Erro ao calcular edifícios';
+      return;
     }
-  });
+
+    const buildingsData = await buildingsResp.json();
+
+    if (window.buildingsLayer) map.removeLayer(window.buildingsLayer);
+    if (buildingsData.features && buildingsData.features.length > 0) {
+      window.buildingsLayer = L.geoJSON(buildingsData.features, {
+        style: styleRed,
+        pointToLayer: () => null,
+        filter: f => f.geometry.type !== 'Point' && f.geometry.type !== 'MultiPoint'
+      }).addTo(map);
+
+      layerControl.addOverlay(window.buildingsLayer, 'Edifícios Atingidos');
+      buildingsText.innerText = `${buildingsData.buildingsAffected.toLocaleString()} edifícios afetados`;
+    } else {
+      buildingsCard.style.display = 'none';
+    }
+
+  } catch (err) {
+    console.error(err);
+    alert(`❌ Erro na análise: ${err.message}`);
+  }
+});
 
   // ──────────────── 6. Botão de Download ───────────────
   document.getElementById('download').addEventListener('click', async () => {
@@ -215,3 +229,4 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 });
+
