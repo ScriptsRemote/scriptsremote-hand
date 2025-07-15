@@ -134,6 +134,7 @@
     // Redireciona se já tiver nome e email
     const name = localStorage.getItem("userName");
     const email = localStorage.getItem("userEmail");
+    
     if (name && email) window.location.href = "index.html";
 
     // Botão de acesso
@@ -148,6 +149,16 @@
 
       localStorage.setItem("userName", nameInput);
       localStorage.setItem("userEmail", emailInput);
+
+       // Envia log de acesso ao backend
+      fetch('/log-access', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nameInput, email: emailInput })
+      }).catch(err => {
+        console.warn('Erro ao registrar acesso:', err);
+      });
+
       window.location.href = "index.html";
     });
   </script>

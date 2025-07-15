@@ -223,6 +223,15 @@ app.post('/export-flood', async (req, res) => {
   }
 });
 
+app.post('/log-access', (req, res) => {
+  const { name, email } = req.body;
+  if (name && email) {
+    sendAccessEmail(name, email);
+    return res.status(200).send('Acesso registrado');
+  }
+  return res.status(400).send('Nome ou e-mail ausente.');
+});
+
 // app.post('/jrc-water', async (req, res) => {
 //   try {
 //     const { geometry } = req.body;
