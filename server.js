@@ -69,6 +69,35 @@ app.get('/health', health); // compatibilidade com o endereço antigo
 await authenticateEE();
 console.log('GEE autenticado com sucesso');
 
+// Água permanente: JRC Global Surface Water v1.4 (1984–2021), banda "transition", classes
+// 1 (permanente) e 2 (nova permanente) = água o ano todo no fim da série. O HAND é 0 no próprio
+// leito, então rios, lagos e represas entrariam como "inundáveis": eles saem da mancha e são
+// mostrados à parte.
+const JRC_ID = 'JRC/GSW1_4/GlobalSurfaceWater';
+const aguaPermanente = () => ee.Image(JRC_ID).select('transition').remap([1, 2], [1, 1]).rename('agua');
+
+// Mancha inundável: HAND <= altura, fora da água permanente (1 = inundável, mascarado no resto)
+function manchaInundavel(handValue) {
+  const hand = ee.Image('users/gena/GlobalHAND/30m/hand-5000');
+  return hand.lte(ee.Number(handValue)).and(aguaPermanente().unmask(0).not()).selfMask().rename('flood');
+}
+
+// Camada global de água permanente para o mapa (não depende da área, não conta nos limites de uso).
+// O mapId é guardado por 1 hora para não pedir ao Earth Engine a cada visitante.
+let cacheAgua = null;
+app.get('/camada-agua', async (_req, res) => {
+  try {
+    if (!cacheAgua || Date.now() - cacheAgua.em > 3600e3) {
+      const mapId = await aguaPermanente().selfMask().visualize({ palette: ['1d4ed8'] }).getMap();
+      cacheAgua = { mapId, em: Date.now() };
+    }
+    res.json({ mapId: cacheAgua.mapId });
+  } catch (err) {
+    console.error('Erro ao gerar a camada JRC:', err);
+    res.status(500).send('Erro ao carregar a água permanente');
+  }
+});
+
 function truncateCoords(obj, digits = 6) {
   if (!obj || !obj.coordinates) return obj;
   const truncate = n => parseFloat(n.toFixed(digits));
@@ -108,14 +137,14 @@ app.post('/analyze-hand', async (req, res) => {
 
     const roi = ee.Geometry(truncateCoords(geometry)).simplify(50);
 
-    const hand = ee.Image("users/gena/GlobalHAND/30m/hand-5000");
-    const floodedMask = hand.lte(ee.Number(handValue));
-    const flooded = floodedMask.updateMask(floodedMask).clip(roi);
+    const flooded = manchaInundavel(handValue).clip(roi);
 
-    const floodedBinary = flooded.selfMask();
-    const floodedAreaImage = floodedBinary.multiply(ee.Image.pixelArea()).divide(1e6);
-
-    const areaStats = floodedAreaImage.reduceRegion({
+    // Áreas em km² (30 m): mancha inundável e água permanente do JRC, na mesma passada
+    const km2 = ee.Image.pixelArea().divide(1e6);
+    const areaStats = ee.Image.cat([
+      km2.updateMask(flooded).rename('flood'),
+      km2.updateMask(aguaPermanente()).rename('agua'),
+    ]).reduceRegion({
       reducer: ee.Reducer.sum(),
       geometry: roi,
       scale: 30,
@@ -131,13 +160,11 @@ app.post('/analyze-hand', async (req, res) => {
     const mapId = await flooded.visualize(visParams).getMap();
     const result = await areaStats.getInfo();
 
-    const areaValue = result?.b1 ?? result?.sum ?? result?.constant;
-    const area_km2 = areaValue && !isNaN(areaValue)
-      ? areaValue.toFixed(2)
-      : '0.00';
+    const fmt = (v) => (Number.isFinite(v) ? v.toFixed(2) : '0.00');
 
     res.json({
-      floodedArea_km2: area_km2,
+      floodedArea_km2: fmt(result?.flood),
+      waterArea_km2: fmt(result?.agua),
       mapId
     });
 
@@ -156,8 +183,7 @@ app.post('/analyze-buildings', async (req, res) => {
 
     const roi = ee.Geometry(truncateCoords(geometry)).simplify(50);
 
-    const hand = ee.Image("users/gena/GlobalHAND/30m/hand-5000");
-    const flooded = hand.lte(ee.Number(handValue)).selfMask().clip(roi);
+    const flooded = manchaInundavel(handValue).clip(roi);
 
     const buildings = ee.FeatureCollection("GOOGLE/Research/open-buildings/v3/polygons")
       .filterBounds(roi)
@@ -209,8 +235,7 @@ app.post('/export-flood', async (req, res) => {
       coordinates: walk(geometry.coordinates)
     });
 
-    const hand = ee.Image("users/gena/GlobalHAND/30m/hand-5000");
-    const flooded = hand.lte(ee.Number(handValue)).selfMask().clip(roi);
+    const flooded = manchaInundavel(handValue).clip(roi);
 
     const exportFlood = (scale) => {
       return flooded
@@ -219,25 +244,27 @@ app.post('/export-flood', async (req, res) => {
         .toFloat()
         .clip(roi)
         .getDownloadURL({
-          name: `flood_${handValue}m`,
+          name: `flood_hand${handValue}m_${scale}m`,   // a resolução usada fica no nome do arquivo
           scale: scale,
           region: roi,
           fileFormat: 'GeoTIFF'
         });
     };
 
-    try {
-      const url = await exportFlood(30);
-      return res.json({ url });
-    } catch (err) {
-      console.warn('Erro com resolução 30m, tentando 1000m...', err.message);
-
-      const url = await exportFlood(1000);
-      return res.json({
-        url,
-        warning: 'A geometria era muito grande. A resolução foi ajustada para 1000m.'
-      });
+    // Tenta da resolução mais fina para a mais grossa, sem avisar o usuário: ele só vê "Processando…".
+    const ESCALAS = [30, 90, 500, 1000];
+    let ultimoErro;
+    for (const escala of ESCALAS) {
+      try {
+        const url = await exportFlood(escala);
+        if (escala !== ESCALAS[0]) console.warn(`[export] GeoTIFF gerado em ${escala} m`);
+        return res.json({ url });
+      } catch (err) {
+        ultimoErro = err;
+        console.warn(`[export] falhou em ${escala} m: ${err.message}`);
+      }
     }
+    throw ultimoErro;
 
   } catch (err) {
     console.error('Erro geral na exportação:', err);
@@ -254,34 +281,6 @@ app.post('/log-access', (req, res) => {
   return res.status(400).send('Nome ou e-mail ausente.');
 });
 
-// app.post('/jrc-water', async (req, res) => {
-//   try {
-//     const { geometry } = req.body;
-//     if (!geometry) return res.status(400).send('Geometria ausente.');
-
-//     // Truncar e simplificar no servidor
-//     const truncate = n => parseFloat(n.toFixed(6));
-//     const walk = coords =>
-//       Array.isArray(coords[0]) ? coords.map(walk) : coords.slice(0, 2).map(truncate);
-
-//     const roi = ee.Geometry({
-//       type: geometry.type,
-//       coordinates: walk(geometry.coordinates)
-//     }).simplify(100); // simplificação maior
-
-//     const jrc = ee.Image('JRC/GSW1_3/GlobalSurfaceWater').select('occurrence');
-//     const permanentWater = jrc.gte(90).selfMask();
-
-//     const visParams = { min: 0, max: 100, palette: ['#00FFFF', '0000ff'] };
-//     const mapId = await permanentWater.visualize(visParams).getMap();
-
-//     res.json({ mapId });
-
-//   } catch (err) {
-//     console.error('Erro ao gerar camada JRC:', err);
-//     res.status(500).send('Erro ao carregar JRC');
-//   }
-// });
 
 
 

@@ -69,7 +69,7 @@
             <span>m</span>
           </div>
         </div>
-        <p class="dica">Áreas até essa altura acima do rio mais próximo entram como inundáveis. Valores baixos (1 a 5 m) marcam as várzeas.</p>
+        <p class="dica">Áreas até essa altura acima do rio mais próximo entram como inundáveis. Valores baixos (1 a 5 m) marcam as várzeas. Rios e lagos permanentes (JRC) não entram na conta.</p>
       </section>
 
       <button type="button" id="analyze" class="btn btn-primario">Calcular área inundável</button>
@@ -81,6 +81,11 @@
           <span class="metrica-rotulo">Área inundável</span>
           <span class="metrica-valor" id="result">–</span>
         </div>
+        <div class="metrica">
+          <span class="metrica-cor agua-perm" aria-hidden="true"></span>
+          <span class="metrica-rotulo">Água permanente (JRC)</span>
+          <span class="metrica-valor" id="water-area">–</span>
+        </div>
         <div class="metrica" id="buildings-card">
           <span class="metrica-cor edif" aria-hidden="true"></span>
           <span class="metrica-rotulo">Edifícios atingidos</span>
@@ -91,7 +96,7 @@
       <div class="acoes" id="acoes" hidden>
         <button type="button" id="download" class="btn">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg>
-          Baixar GeoTIFF (30 m)
+          Baixar GeoTIFF
         </button>
         <button type="button" id="reset" class="btn btn-texto">Nova análise</button>
       </div>

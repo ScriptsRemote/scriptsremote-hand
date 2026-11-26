@@ -11,6 +11,7 @@
   let currentGeometry = null;
   let floodLayer = null;
   let buildingsLayer = null;
+  let aguaLayer = null;
   let ocupado = false;
 
   // ---------------------------------------------------------------- Avisos
@@ -157,6 +158,7 @@
       const camadas = [
         ['rotulos', 'Nomes de lugares', labelsLayer, null],
         ['hidro', 'Hidrografia (ANA/SNIRH)', hidrografia, null],
+        ['agua', 'Água permanente (JRC)', aguaLayer, '#1d4ed8'],
         ['area', 'Área de estudo', drawnItems, '#fbbf24'],
         ['inund', 'Mancha de inundação', floodLayer, '#00bfff'],
         ['edif', 'Edifícios atingidos', buildingsLayer, '#ff3b30'],
@@ -193,6 +195,151 @@
       });
     },
   });
+  // ---------------------------------------------------------------- Busca de lugares
+  // Endereço, cidade, estado ou país pelo Nominatim (OpenStreetMap), ou coordenadas "lat, lon".
+  // A busca só roda ao enviar (Enter ou lupa): a política do Nominatim não permite autocompletar.
+  const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+  const buscaLayer = L.layerGroup().addTo(map);
+  const ESTILO_BUSCA = { color: '#ffffff', weight: 2, dashArray: '6 6', fill: false, interactive: false };
+  const TIPOS = {
+    country: 'País', state: 'Estado', region: 'Região', state_district: 'Região',
+    county: 'Município', municipality: 'Município', city: 'Cidade', town: 'Cidade', village: 'Povoado',
+    hamlet: 'Localidade', suburb: 'Bairro', neighbourhood: 'Bairro', quarter: 'Bairro', city_district: 'Distrito',
+    road: 'Rua', house: 'Endereço', building: 'Edifício', postcode: 'CEP', river: 'Rio', water: 'Corpo d’água',
+  };
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // "-23.55, -46.63", "-23.55 -46.63" ou "-23,55; -46,63"
+  function lerCoordenadas(txt) {
+    const m = txt.match(/^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/)
+      || txt.match(/^\s*(-?\d{1,3}(?:,\d+)?)\s*[;\s]\s*(-?\d{1,3}(?:,\d+)?)\s*$/);
+    if (!m) return null;
+    const [lat, lon] = [m[1], m[2]].map((v) => parseFloat(v.replace(',', '.')));
+    return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? L.latLng(lat, lon) : null;
+  }
+
+  const SVG_LUPA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>';
+  const SVG_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+
+  const Busca = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd() {
+      const root = L.DomUtil.create('div', 'busca');
+      root.innerHTML = `
+        <form class="busca-form" role="search">
+          <input type="search" class="busca-campo" placeholder="Buscar endereço, cidade, estado ou país"
+                 aria-label="Buscar lugar no mapa" autocomplete="off" enterkeyhint="search" />
+          <button type="button" class="busca-limpar" aria-label="Limpar busca" hidden>${SVG_X}</button>
+          <button type="submit" class="busca-ir" aria-label="Buscar">${SVG_LUPA}</button>
+        </form>
+        <div class="busca-lista" role="listbox" aria-label="Resultados da busca" hidden></div>`;
+      L.DomEvent.disableClickPropagation(root);
+      L.DomEvent.disableScrollPropagation(root);
+
+      const form = root.querySelector('form');
+      const campo = root.querySelector('.busca-campo');
+      const limpar = root.querySelector('.busca-limpar');
+      const ir = root.querySelector('.busca-ir');
+      const lista = root.querySelector('.busca-lista');
+      let resultados = [];
+      let pedido = null;
+
+      const mostrarLista = (sim) => { lista.hidden = !sim; };
+      const mensagem = (txt) => { lista.innerHTML = `<p class="busca-msg">${esc(txt)}</p>`; mostrarLista(true); };
+
+      function irPara(i) {
+        const r = resultados[i];
+        if (!r) return;
+        buscaLayer.clearLayers();
+        const gj = r.geojson;
+        if (gj && /Polygon/.test(gj.type)) {
+          L.geoJSON(gj, { style: ESTILO_BUSCA, attribution: 'Busca: © OpenStreetMap' }).addTo(buscaLayer);
+        } else {
+          L.circleMarker([+r.lat, +r.lon], {
+            radius: 8, color: '#ffffff', weight: 2.5, fillColor: '#122b40', fillOpacity: 1, interactive: false,
+            attribution: 'Busca: © OpenStreetMap',
+          }).addTo(buscaLayer);
+        }
+        const [s, n, w, e] = (r.boundingbox || []).map(Number);
+        if ([s, n, w, e].every(Number.isFinite) && (n - s > 1e-4 || e - w > 1e-4)) {
+          map.fitBounds([[s, w], [n, e]], { padding: [30, 30], maxZoom: 17 });
+        } else {
+          map.setView([+r.lat, +r.lon], 17);
+        }
+        lista.querySelectorAll('.busca-item').forEach((b, j) => b.setAttribute('aria-selected', String(j === i)));
+      }
+
+      async function buscar() {
+        const q = campo.value.trim();
+        if (!q) return;
+        const ll = lerCoordenadas(q);
+        if (ll) {
+          resultados = [{ lat: ll.lat, lon: ll.lng, name: q, display_name: 'Coordenadas' }];
+          mostrarLista(false);
+          irPara(0);
+          return;
+        }
+        pedido?.abort();
+        pedido = new AbortController();
+        ir.disabled = true;
+        mensagem('Buscando…');
+        try {
+          const url = `${NOMINATIM}?format=jsonv2&limit=6&polygon_geojson=1&polygon_threshold=0.005`
+            + `&accept-language=pt-BR&q=${encodeURIComponent(q)}`;
+          const resp = await fetch(url, { signal: pedido.signal });
+          if (!resp.ok) throw new Error(resp.status);
+          resultados = await resp.json();
+        } catch (err) {
+          if (err.name === 'AbortError') return;
+          resultados = [];
+          mensagem('Não foi possível buscar agora. Tente de novo em instantes.');
+          return;
+        } finally {
+          ir.disabled = false;
+        }
+        if (!resultados.length) { mensagem('Nenhum lugar encontrado. Tente outro nome ou inclua a cidade e o estado.'); return; }
+
+        lista.innerHTML = resultados.map((r, i) => {
+          const nome = r.name || r.display_name.split(',')[0];
+          const resto = r.display_name.startsWith(nome) ? r.display_name.slice(nome.length).replace(/^,\s*/, '') : r.display_name;
+          const tipo = TIPOS[r.addresstype] || '';
+          return `<button type="button" class="busca-item" role="option" data-i="${i}" aria-selected="false">
+              <span class="busca-nome">${esc(nome)}${tipo ? ` <em>${esc(tipo)}</em>` : ''}</span>
+              ${resto ? `<span class="busca-local">${esc(resto)}</span>` : ''}
+            </button>`;
+        }).join('');
+        mostrarLista(true);
+        irPara(0);
+        if (resultados.length === 1) mostrarLista(false);
+      }
+
+      form.addEventListener('submit', (e) => { e.preventDefault(); buscar(); });
+      campo.addEventListener('input', () => { limpar.hidden = !campo.value; });
+      campo.addEventListener('focus', () => { if (lista.children.length && resultados.length > 1) mostrarLista(true); });
+      campo.addEventListener('keydown', (e) => { if (e.key === 'Escape') { mostrarLista(false); campo.blur(); } });
+      lista.addEventListener('click', (e) => {
+        const item = e.target.closest('.busca-item');
+        if (!item) return;
+        irPara(+item.dataset.i);
+        mostrarLista(false);
+      });
+      limpar.addEventListener('click', () => {
+        pedido?.abort();
+        campo.value = '';
+        limpar.hidden = true;
+        resultados = [];
+        lista.innerHTML = '';
+        mostrarLista(false);
+        buscaLayer.clearLayers();
+        ir.disabled = false;
+        campo.focus();
+      });
+      document.addEventListener('click', (e) => { if (!root.contains(e.target)) mostrarLista(false); }, true);
+      return root;
+    },
+  });
+  new Busca().addTo(map);
+
   const seletor = new Seletor().addTo(map);
   L.control.zoom({ position: 'topright' }).addTo(map);
 
@@ -247,8 +394,26 @@
     info.textContent = `Área definida · ${formatarArea(ha)}`;
     info.hidden = false;
     $('passo-area').classList.add('feito');
+    carregarAgua();
     seletor.rebuild();
     return true;
+  }
+
+  // Água permanente (JRC Global Surface Water): camada global, pedida uma vez ao servidor e ligada
+  // na primeira área definida. Depois fica no seletor de camadas para ligar e desligar.
+  let pedidoAgua = null;
+  function carregarAgua() {
+    if (aguaLayer || pedidoAgua) return;
+    pedidoAgua = fetch('/camada-agua')
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))))
+      .then(({ mapId }) => {
+        aguaLayer = L.tileLayer(buildTileUrl(mapId), {
+          opacity: 0.8, maxZoom: 20, zIndex: 5, attribution: 'Água permanente: EC JRC/Google',
+        }).addTo(map);
+        seletor.rebuild();
+      })
+      .catch((err) => console.warn('Camada de água permanente indisponível:', err))
+      .finally(() => { pedidoAgua = null; });
   }
 
   // ---------------------------------------------------------------- Ferramentas de desenho
@@ -565,9 +730,12 @@
       if (!resp.ok) throw new Error(await lerErro(resp));
       const data = await resp.json();
 
-      floodLayer = L.tileLayer(buildTileUrl(data.mapId), { opacity: 0.65, maxZoom: 20, maxNativeZoom: 18 }).addTo(map);
-      const km2 = Number(data.floodedArea_km2).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      // zIndex acima do mapa base, que é recolocado ao trocar de base
+      floodLayer = L.tileLayer(buildTileUrl(data.mapId), { opacity: 0.65, maxZoom: 20, maxNativeZoom: 18, zIndex: 6 }).addTo(map);
+      const fmtKm2 = (v) => Number(v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const km2 = fmtKm2(data.floodedArea_km2);
       $('result').innerHTML = `${km2}<small>km²</small>`;
+      $('water-area').innerHTML = `${fmtKm2(data.waterArea_km2)}<small>km²</small>`;
       mostrarResumo(km2, null);
       map.fitBounds(drawnItems.getBounds(), { padding: [30, 30], maxZoom: 15 });
       irParaMapa();
@@ -626,7 +794,7 @@
     const hand = valorHand();
     if (!currentGeometry || hand === null) return;
     const btn = $('download');
-    carregando(btn, true, 'Gerando o arquivo…');
+    carregando(btn, true, 'Processando…');
     try {
       const resp = await fetch('/export-flood', {
         method: 'POST',
@@ -634,9 +802,9 @@
         body: JSON.stringify({ geometry: currentGeometry, handValue: hand }),
       });
       if (!resp.ok) throw new Error(await lerErro(resp));
-      const { url, warning } = await resp.json();
+      const { url } = await resp.json();
       if (!url) throw new Error('O Earth Engine não devolveu o link de download.');
-      aviso(warning || 'Download iniciado.', warning ? 'atencao' : 'ok');
+      aviso('Download iniciado.', 'ok');
       window.open(url, '_blank', 'noopener');
     } catch (err) {
       console.error(err);
@@ -675,7 +843,7 @@
     },
     {
       titulo: 'Calcule a área inundável',
-      texto: 'Clique em Calcular área inundável. O Earth Engine processa a área e o mapa mostra a mancha em azul. O painel traz a área inundável em km².',
+      texto: 'Clique em Calcular área inundável. O Earth Engine processa a área e o mapa mostra a mancha em azul-claro. Rios, lagos e represas permanentes (JRC) aparecem em azul-escuro e ficam fora da conta: o painel traz a área inundável em km² e, à parte, a área de água permanente.',
     },
     {
       titulo: 'Veja os edifícios atingidos',
@@ -683,7 +851,7 @@
     },
     {
       titulo: 'Troque o mapa base e baixe o resultado',
-      texto: 'Em Mapa base, escolha satélite, relevo, ruas ou escuro e ligue ou desligue as camadas, como a hidrografia da ANA. Use Baixar GeoTIFF para levar a mancha para o QGIS ou ArcGIS, e Nova análise para recomeçar.',
+      texto: 'Em Mapa base, escolha satélite, relevo, ruas ou escuro e ligue ou desligue as camadas, como a hidrografia da ANA e a água permanente do JRC. Use Baixar GeoTIFF para levar a mancha para o QGIS ou ArcGIS, e Nova análise para recomeçar.',
     },
   ];
 
