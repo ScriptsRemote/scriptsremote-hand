@@ -37,12 +37,14 @@ function sendAccessEmail(name, email) {
 
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(fileUpload());
 app.use(express.static('public'));
+
+app.get('/health', (_req, res) => res.status(200).send('OK'));
 
 await authenticateEE();
 console.log('✅ GEE autenticado com sucesso');
@@ -264,4 +266,4 @@ app.post('/log-access', (req, res) => {
 
 
 
-app.listen(PORT, () => console.log(`🚀 Servidor rodando em http://localhost:${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`🚀 Servidor rodando na porta ${PORT}`));
