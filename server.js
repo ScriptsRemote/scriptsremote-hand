@@ -31,15 +31,15 @@ function sendAccessEmail(name, email) {
   const mailOptions = {
     from: SMTP_USER,
     to: ACCESS_EMAIL_TO,
-    subject: '📝 Novo acesso à plataforma HAND',
+    subject: 'Novo acesso à plataforma HAND',
     text: `Nome: ${name}\nEmail: ${email}\nData: ${new Date().toLocaleString()}`
   };
 
   transporter.sendMail(mailOptions, function (error, info) {
     if (error) {
-      console.error('❌ Erro ao enviar e-mail:', error);
+      console.error('Erro ao enviar e-mail:', error);
     } else {
-      console.log('📧 E-mail enviado:', info.response);
+      console.log('E-mail enviado:', info.response);
     }
   });
 }
@@ -63,7 +63,7 @@ app.get('/healthz', health);
 app.get('/health', health); // compatibilidade com o endereço antigo
 
 await authenticateEE();
-console.log('✅ GEE autenticado com sucesso');
+console.log('GEE autenticado com sucesso');
 
 function truncateCoords(obj, digits = 6) {
   if (!obj || !obj.coordinates) return obj;
@@ -99,7 +99,7 @@ app.post('/analyze-hand', async (req, res) => {
     if (name && email) sendAccessEmail(name, email);
 
     if (!geometry || handValue === undefined) {
-      return res.status(400).send('❌ Geometria ou valor HAND ausente.');
+      return res.status(400).send('Geometria ou valor HAND ausente.');
     }
 
     const roi = ee.Geometry(truncateCoords(geometry)).simplify(50);
@@ -138,7 +138,7 @@ app.post('/analyze-hand', async (req, res) => {
     });
 
   } catch (err) {
-    console.error('❌ Erro na análise GEE:', err);
+    console.error('Erro na análise GEE:', err);
     res.status(500).send('Erro na análise GEE');
   }
 });
@@ -157,7 +157,7 @@ app.post('/analyze-buildings', async (req, res) => {
 
     const buildings = ee.FeatureCollection("GOOGLE/Research/open-buildings/v3/polygons")
       .filterBounds(roi)
-      .map(f => f.setGeometry(f.geometry().simplify(20))); // ← 5m tolerância
+      .map(f => f.setGeometry(f.geometry().simplify(20))); // tolerância de 20 m
 
     // Marca edifícios com valor 1 se sobrepostos à água
     const floodedBuildings = flooded.reduceRegions({
@@ -191,7 +191,7 @@ app.post('/export-flood', async (req, res) => {
   try {
     const { geometry, handValue } = req.body;
     if (!geometry || handValue === undefined) {
-      return res.status(400).send('❌ Geometria ou valor HAND ausente.');
+      return res.status(400).send('Geometria ou valor HAND ausente.');
     }
 
     const truncate = n => parseFloat(n.toFixed(6));
@@ -226,17 +226,17 @@ app.post('/export-flood', async (req, res) => {
       const url = await exportFlood(30);
       return res.json({ url });
     } catch (err) {
-      console.warn('⚠️ Erro com resolução 30m, tentando 1000m...', err.message);
+      console.warn('Erro com resolução 30m, tentando 1000m...', err.message);
 
       const url = await exportFlood(1000);
       return res.json({
         url,
-        warning: '⚠️ A geometria era muito grande. A resolução foi ajustada para 1000m.'
+        warning: 'A geometria era muito grande. A resolução foi ajustada para 1000m.'
       });
     }
 
   } catch (err) {
-    console.error('❌ Erro geral na exportação:', err);
+    console.error('Erro geral na exportação:', err);
     res.status(500).send('Erro ao gerar o download no GEE.');
   }
 });
@@ -263,7 +263,7 @@ app.post('/log-access', (req, res) => {
 //     const roi = ee.Geometry({
 //       type: geometry.type,
 //       coordinates: walk(geometry.coordinates)
-//     }).simplify(100); // ← maior simplificação
+//     }).simplify(100); // simplificação maior
 
 //     const jrc = ee.Image('JRC/GSW1_3/GlobalSurfaceWater').select('occurrence');
 //     const permanentWater = jrc.gte(90).selfMask();
@@ -282,4 +282,4 @@ app.post('/log-access', (req, res) => {
 
 
 
-app.listen(PORT, '0.0.0.0', () => console.log(`🚀 Servidor rodando na porta ${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`Servidor rodando na porta ${PORT}`));

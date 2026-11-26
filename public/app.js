@@ -1,232 +1,508 @@
-// app.js
+/* =============================================================================
+   app.js — mapa (mapas base como no MonitorGEO), área de estudo, análise HAND,
+   edifícios atingidos e download do GeoTIFF.
+   ========================================================================== */
+(() => {
+  'use strict';
 
+  const $ = (id) => document.getElementById(id);
 
-document.addEventListener('DOMContentLoaded', () => {
+  // ---------------------------------------------------------------- Estado
+  let currentGeometry = null;
+  let floodLayer = null;
+  let buildingsLayer = null;
+  let ocupado = false;
 
-  // ──────────────── 1. Função auxiliar ─────────────────
+  // ---------------------------------------------------------------- Avisos
+  function aviso(texto, tipo = 'info') {
+    const el = $('aviso');
+    if (!texto) { el.hidden = true; return; }
+    el.className = `aviso ${tipo === 'info' ? '' : tipo}`.trim();
+    el.textContent = texto;
+    el.hidden = false;
+  }
+
+  function carregando(btn, ativo, texto) {
+    if (ativo) {
+      btn.dataset.original = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `<span class="giro" aria-hidden="true"></span>${texto}`;
+    } else if (btn.dataset.original) {
+      btn.innerHTML = btn.dataset.original;
+      btn.disabled = false;
+    }
+  }
+
+  async function lerErro(resp) {
+    const t = (await resp.text()).trim();
+    return t || `Erro ${resp.status}`;
+  }
+
+  // ---------------------------------------------------------------- Mapa
+  const map = L.map('map', {
+    center: [-14.5, -52.5],
+    zoom: 4,
+    zoomControl: false,
+    maxZoom: 20,
+  });
+
+  L.control.scale({ imperial: false, position: 'bottomright' }).addTo(map);
+
+  // Créditos: abertos ao carregar; ao mexer no mapa ficam num "i" que abre com um clique.
+  map.attributionControl.setPrefix(false);
+  const creditos = map.attributionControl.getContainer();
+  creditos.classList.add('atrib-compacta');
+  creditos.setAttribute('role', 'button');
+  creditos.setAttribute('tabindex', '0');
+  creditos.setAttribute('aria-label', 'Créditos do mapa');
+  const recolherCreditos = (r) => creditos.classList.toggle('is-recolhida', r);
+  map.on('dragstart zoomstart', () => recolherCreditos(true));
+  L.DomEvent.disableClickPropagation(creditos);
+  creditos.addEventListener('click', (e) => {
+    if (!e.target.closest('a')) recolherCreditos(!creditos.classList.contains('is-recolhida'));
+  });
+
+  // Mapas base (os mesmos do MonitorGEO)
+  const ESRI = 'https://server.arcgisonline.com/ArcGIS/rest/services';
+  const ESRI_ATTR = 'Esri, Maxar, Earthstar Geographics';
+  const CANVAS_ATTR = 'Esri, HERE, Garmin, © OpenStreetMap';
+
+  const baseLayers = {
+    // Até o 18 nativo: acima disso o Esri devolve "Map data not yet available" na zona rural.
+    esri: L.tileLayer(`${ESRI}/World_Imagery/MapServer/tile/{z}/{y}/{x}`,
+      { maxZoom: 20, maxNativeZoom: 18, attribution: ESRI_ATTR }),
+    topo: L.tileLayer(`${ESRI}/World_Topo_Map/MapServer/tile/{z}/{y}/{x}`,
+      { maxZoom: 20, maxNativeZoom: 19, attribution: 'Esri e colaboradores' }),
+    osm: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { maxZoom: 19, attribution: '© OpenStreetMap' }),
+    escuro: L.layerGroup([
+      L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`,
+        { maxZoom: 20, maxNativeZoom: 16, attribution: CANVAS_ATTR }),
+      L.tileLayer(`${ESRI}/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`,
+        { maxZoom: 17, maxNativeZoom: 16 }),
+    ]),
+  };
+
+  // Só os nomes de lugares, por cima do satélite no modo "Satélite com nomes".
+  const labelsLayer = L.tileLayer(`${ESRI}/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}`,
+    { maxZoom: 17, maxNativeZoom: 16, pane: 'shadowPane', attribution: CANVAS_ATTR });
+
+  const hidrografia = L.esri.dynamicMapLayer({
+    url: 'https://www.snirh.gov.br/arcgis/rest/services/AtlasAguas2020/Hidrografia_vfinal/MapServer',
+    opacity: 0.85,
+    attribution: 'Hidrografia: ANA/SNIRH',
+  });
+
+  let currentBase = 'hybrid';
+  baseLayers.esri.addTo(map);
+  labelsLayer.addTo(map);
+
+  function setBaseMap(id) {
+    currentBase = id;
+    Object.values(baseLayers).forEach((l) => { if (map.hasLayer(l)) map.removeLayer(l); });
+    if (id === 'hybrid') {
+      baseLayers.esri.addTo(map);
+      if (!map.hasLayer(labelsLayer)) labelsLayer.addTo(map);
+    } else {
+      baseLayers[id].addTo(map);
+      if (map.hasLayer(labelsLayer)) map.removeLayer(labelsLayer);
+    }
+    seletor.rebuild();
+  }
+
+  // Área de estudo
+  const drawnItems = new L.FeatureGroup().addTo(map);
+  const ESTILO_AREA = { color: '#fbbf24', weight: 2.5, fillOpacity: 0.06 };
+
+  // Dicas do desenho em português
+  const dl = L.drawLocal.draw.handlers;
+  dl.polygon.tooltip = {
+    start: 'Clique para começar o polígono.',
+    cont: 'Clique para marcar o próximo vértice.',
+    end: 'Clique no primeiro ponto para fechar.',
+  };
+  dl.polyline.error = '<strong>Erro:</strong> as bordas não podem se cruzar.';
+  dl.rectangle.tooltip = { start: 'Clique e arraste para desenhar o retângulo.' };
+  dl.simpleshape.tooltip = { end: 'Solte o mouse para terminar.' };
+  L.drawLocal.draw.toolbar.actions = { title: 'Cancelar o desenho', text: 'Cancelar' };
+  L.drawLocal.draw.toolbar.finish = { title: 'Terminar o desenho', text: 'Terminar' };
+  L.drawLocal.draw.toolbar.undo = { title: 'Apagar o último ponto', text: 'Apagar último ponto' };
+
+  // ---------------------------------------------------------------- Seletor de camadas
+  const SVG_CAMADAS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>';
+
+  const Seletor = L.Control.extend({
+    options: { position: 'topleft' },
+    onAdd() {
+      const root = L.DomUtil.create('div', 'lc');
+      root.innerHTML = `
+        <button type="button" class="lc-toggle" aria-expanded="false" aria-controls="lc-painel">
+          ${SVG_CAMADAS}<span>Mapa base</span>
+        </button>
+        <div class="lc-painel" id="lc-painel" hidden></div>`;
+      L.DomEvent.disableClickPropagation(root);
+      L.DomEvent.disableScrollPropagation(root);
+      const btn = root.querySelector('.lc-toggle');
+      this._painel = root.querySelector('.lc-painel');
+      const abrir = (sim) => {
+        this._painel.hidden = !sim;
+        btn.setAttribute('aria-expanded', String(sim));
+      };
+      btn.addEventListener('click', () => abrir(this._painel.hidden));
+      document.addEventListener('click', (e) => { if (!root.contains(e.target)) abrir(false); }, true);
+      this.rebuild();
+      return root;
+    },
+    rebuild() {
+      if (!this._painel) return;
+      const bases = [
+        ['hybrid', 'Satélite com nomes', `${ESRI}/World_Imagery/MapServer/tile/5/16/11`],
+        ['esri', 'Satélite', `${ESRI}/World_Imagery/MapServer/tile/5/16/11`],
+        ['topo', 'Relevo', `${ESRI}/World_Topo_Map/MapServer/tile/5/16/11`],
+        ['osm', 'Ruas', 'https://tile.openstreetmap.org/5/11/16.png'],
+        ['escuro', 'Escuro', `${ESRI}/Canvas/World_Dark_Gray_Base/MapServer/tile/5/16/11`],
+      ];
+      const camadas = [
+        ['rotulos', 'Nomes de lugares', labelsLayer, null],
+        ['hidro', 'Hidrografia (ANA/SNIRH)', hidrografia, null],
+        ['area', 'Área de estudo', drawnItems, '#fbbf24'],
+        ['inund', 'Mancha de inundação', floodLayer, '#00bfff'],
+        ['edif', 'Edifícios atingidos', buildingsLayer, '#ff3b30'],
+      ].filter(([, , layer]) => layer);
+
+      this._painel.innerHTML = `
+        <span class="lc-sub">Mapa base</span>
+        <div class="lc-bases">
+          ${bases.map(([id, nome, img]) => `
+            <label class="lc-base">
+              <input type="radio" name="lc-base" value="${id}"${currentBase === id ? ' checked' : ''}/>
+              <img src="${img}" alt="" loading="lazy" width="64" height="48"/>
+              ${id === 'hybrid' ? '<span class="lc-base-nomes" aria-hidden="true">Aa</span>' : ''}
+              <span>${nome}</span>
+            </label>`).join('')}
+        </div>
+        <span class="lc-sub">Camadas</span>
+        ${camadas.map(([k, nome, layer, cor]) => `
+          <label class="lc-linha">
+            <input type="checkbox" data-k="${k}"${map.hasLayer(layer) ? ' checked' : ''}/>
+            <span>${nome}</span>
+            ${cor ? `<span class="lc-amostra" style="background:${cor}"></span>` : ''}
+          </label>`).join('')}`;
+
+      this._painel.querySelectorAll('input[name="lc-base"]').forEach((inp) => {
+        inp.addEventListener('change', () => { if (inp.checked) setBaseMap(inp.value); });
+      });
+      const porChave = Object.fromEntries(camadas.map(([k, , layer]) => [k, layer]));
+      this._painel.querySelectorAll('input[data-k]').forEach((inp) => {
+        inp.addEventListener('change', () => {
+          const layer = porChave[inp.dataset.k];
+          if (inp.checked) layer.addTo(map); else map.removeLayer(layer);
+        });
+      });
+    },
+  });
+  const seletor = new Seletor().addTo(map);
+  L.control.zoom({ position: 'topright' }).addTo(map);
+
+  // ---------------------------------------------------------------- Área de estudo
+  function formatarArea(geom) {
+    try {
+      const km2 = turf.area({ type: 'Feature', geometry: geom, properties: {} }) / 1e6;
+      return km2 >= 100 ? `${Math.round(km2).toLocaleString('pt-BR')} km²`
+        : `${km2.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} km²`;
+    } catch { return ''; }
+  }
+
+  function definirArea(geom, layer) {
+    limparResultado();
+    drawnItems.clearLayers();
+    layer.setStyle?.(ESTILO_AREA);
+    drawnItems.addLayer(layer);
+    currentGeometry = geom;
+    map.fitBounds(drawnItems.getBounds(), { padding: [40, 40], maxZoom: 15 });
+    const info = $('area-info');
+    info.textContent = `Área definida · ${formatarArea(geom)}`;
+    info.hidden = false;
+    $('passo-area').classList.add('feito');
+    seletor.rebuild();
+  }
+
+  const desenho = {
+    poligono: new L.Draw.Polygon(map, { shapeOptions: ESTILO_AREA, showArea: false, allowIntersection: false }),
+    retangulo: new L.Draw.Rectangle(map, { shapeOptions: ESTILO_AREA, showArea: false }),
+  };
+
+  function alternarDesenho(tipo) {
+    const btn = $(tipo === 'poligono' ? 'btn-poligono' : 'btn-retangulo');
+    const ativo = btn.classList.contains('ativo');
+    Object.values(desenho).forEach((d) => d.disable());
+    if (!ativo) {
+      desenho[tipo].enable();
+      btn.classList.add('ativo');
+      aviso(tipo === 'poligono'
+        ? 'Clique no mapa para marcar os vértices. Clique no primeiro ponto para fechar.'
+        : 'Clique e arraste no mapa para desenhar o retângulo.');
+    }
+  }
+  $('btn-poligono').addEventListener('click', () => alternarDesenho('poligono'));
+  $('btn-retangulo').addEventListener('click', () => alternarDesenho('retangulo'));
+
+  map.on(L.Draw.Event.DRAWSTOP, () => {
+    $('btn-poligono').classList.remove('ativo');
+    $('btn-retangulo').classList.remove('ativo');
+  });
+  map.on(L.Draw.Event.CREATED, (e) => {
+    aviso('');
+    definirArea(e.layer.toGeoJSON().geometry, e.layer);
+  });
+
+  // Envio de arquivo (clique ou arrastar)
+  async function enviarArquivo(file) {
+    if (!file) return;
+    const ok = ['.zip', '.kml', '.kmz', '.geojson', '.json'].some((ext) => file.name.toLowerCase().endsWith(ext));
+    if (!ok) { aviso('Formato não suportado. Use shapefile (.zip), KML, KMZ ou GeoJSON.', 'erro'); return; }
+
+    aviso(`Lendo ${file.name}…`);
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      const resp = await fetch('/upload-geometry', { method: 'POST', body: form });
+      if (!resp.ok) throw new Error(await lerErro(resp));
+      const data = await resp.json();
+      if (!data.geometry) throw new Error('O arquivo não tem uma geometria válida.');
+
+      const simplificada = turf.simplify(
+        { type: 'Feature', geometry: data.geometry, properties: {} },
+        { tolerance: 0.005, highQuality: false },
+      ).geometry;
+      definirArea(simplificada, L.geoJSON(simplificada, { style: ESTILO_AREA }));
+      aviso(`Área carregada de ${file.name} (contorno simplificado).`, 'ok');
+    } catch (err) {
+      console.error(err);
+      aviso(`Não foi possível ler o arquivo: ${err.message}`, 'erro');
+    } finally {
+      $('upload').value = '';
+    }
+  }
+
+  $('upload').addEventListener('change', (e) => enviarArquivo(e.target.files[0]));
+  const zona = $('upload-area');
+  ['dragenter', 'dragover'].forEach((ev) => zona.addEventListener(ev, (e) => {
+    e.preventDefault(); zona.classList.add('arrastando');
+  }));
+  ['dragleave', 'drop'].forEach((ev) => zona.addEventListener(ev, () => zona.classList.remove('arrastando')));
+  zona.addEventListener('drop', (e) => { e.preventDefault(); enviarArquivo(e.dataTransfer.files[0]); });
+
+  // ---------------------------------------------------------------- Valor de HAND
+  const range = $('hand-range');
+  const numero = $('hand-value');
+  range.addEventListener('input', () => { numero.value = range.value; });
+  numero.addEventListener('input', () => { range.value = Math.min(Number(numero.value) || 0, 30); });
+
+  function valorHand() {
+    const v = parseFloat(numero.value);
+    return Number.isFinite(v) && v >= 0 ? v : null;
+  }
+
+  // ---------------------------------------------------------------- Análise
   function buildTileUrl(mapId) {
-    const idPath = mapId.mapid.startsWith('projects/')
-      ? mapId.mapid
-      : `maps/${mapId.mapid}`;
+    if (mapId.urlFormat) return mapId.urlFormat;
+    const idPath = mapId.mapid.startsWith('projects/') ? mapId.mapid : `maps/${mapId.mapid}`;
     const base = `https://earthengine.googleapis.com/v1alpha/${idPath}/tiles/{z}/{x}/{y}`;
     return mapId.token ? `${base}?token=${mapId.token}` : base;
   }
 
-  function styleRed(feature) {
-    return { color: 'red', weight: 1, fillOpacity: 0.6 };
+  function limparResultado() {
+    if (floodLayer) { map.removeLayer(floodLayer); floodLayer = null; }
+    if (buildingsLayer) { map.removeLayer(buildingsLayer); buildingsLayer = null; }
+    $('resultado').hidden = true;
+    $('acoes').hidden = true;
+    seletor.rebuild();
   }
 
-  // ──────────────── 2. Mapa base ───────────────────────
-  const map = L.map('map').setView([-10, -52], 4);
+  $('analyze').addEventListener('click', async () => {
+    if (ocupado) return;
+    const hand = valorHand();
+    if (!currentGeometry) { aviso('Desenhe ou envie a área de estudo primeiro.', 'atencao'); return; }
+    if (hand === null) { aviso('Informe a altura acima da drenagem, em metros.', 'atencao'); return; }
 
-  const baseOSM = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: 'Map data © OpenStreetMap contributors'
-  });
+    ocupado = true;
+    const btn = $('analyze');
+    carregando(btn, true, 'Calculando no Earth Engine…');
+    aviso('');
+    limparResultado();
 
-  const baseBlack = L.tileLayer('https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; Stadia Maps, OpenMapTiles & OpenStreetMap contributors'
-  });
-
-  const baseEsri = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-    attribution: 'Tiles © Esri'
-  }).addTo(map);
-
-  const baseLayers = {
-    'OpenStreetMap': baseOSM,
-    'Esri Satélite': baseEsri,
-    'Mapa Escuro': baseBlack
-  };
-
-  const layerControl = L.control.layers(baseLayers, {}, { collapsed: false }).addTo(map);
-
-  // ──────────────── 2.1 Hidrografia SNIRH ───────────────
-  const hidrografiaSNIRH = L.esri.dynamicMapLayer({
-    url: 'https://www.snirh.gov.br/arcgis/rest/services/AtlasAguas2020/Hidrografia_vfinal/MapServer',
-    opacity: 0.8
-  });
-  layerControl.addOverlay(hidrografiaSNIRH, 'Hidrografia SNIRH');
-
-  
-
-  // ──────────────── 3. ROI desenhada ───────────────────
-  const drawnItems = new L.FeatureGroup();
-  map.addLayer(drawnItems);
-
-  const drawControl = new L.Control.Draw({
-    edit: { featureGroup: drawnItems },
-    draw: { polygon: true, rectangle: true, circle: false, marker: false, polyline: false }
-  });
-  map.addControl(drawControl);
-
-  let currentGeometry = null;
-
-  map.on(L.Draw.Event.CREATED, event => {
-    drawnItems.clearLayers();
-    drawnItems.addLayer(event.layer);
-    currentGeometry = event.layer.toGeoJSON().geometry;
-  });
-
-  // ──────────────── 4. Upload de geometria ─────────────
-  document.getElementById('upload').addEventListener('change', async e => {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const valid = ['.zip', '.kml', '.kmz', '.geojson', '.json']
-      .some(ext => file.name.toLowerCase().endsWith(ext));
-
-    if (!valid) return alert('⚠️ Formato de arquivo não suportado.');
-
-    const formData = new FormData();
-    formData.append('file', file);
+    let name = null, email = null;
+    try { name = localStorage.getItem('userName'); email = localStorage.getItem('userEmail'); } catch { /* sem armazenamento */ }
 
     try {
-      const resp = await fetch('/upload-geometry', {
+      const resp = await fetch('/analyze-hand', {
         method: 'POST',
-        body: formData
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geometry: currentGeometry, handValue: hand, name, email }),
       });
-
-      if (!resp.ok) throw new Error(await resp.text());
+      if (!resp.ok) throw new Error(await lerErro(resp));
       const data = await resp.json();
-      if (!data.geometry) throw new Error('Geometria não retornada');
 
-      const simplified = turf.simplify({
-        type: 'Feature',
-        geometry: data.geometry,
-        properties: {}
-      }, {
-        tolerance: 0.005,
-        highQuality: false
-      });
-
-      currentGeometry = simplified.geometry;
-      drawnItems.clearLayers();
-      const layer = L.geoJSON({ type: 'Feature', geometry: currentGeometry }, {
-        style: { color: '#000', weight: 2, fillOpacity: 0.2 }
-      });
-
-      layer.addTo(drawnItems);
-      map.fitBounds(layer.getBounds());
-      layerControl.addOverlay(layer, 'ROI – Upload');
-      alert('✅ ROI carregada com sucesso (simplificada)');
+      floodLayer = L.tileLayer(buildTileUrl(data.mapId), { opacity: 0.65, maxZoom: 20, maxNativeZoom: 18 }).addTo(map);
+      const km2 = Number(data.floodedArea_km2);
+      $('result').innerHTML = `${km2.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}<small>km²</small>`;
+      $('resultado-cab').textContent = `Resultado para HAND ≤ ${hand.toLocaleString('pt-BR')} m`;
+      $('resultado').hidden = false;
+      $('acoes').hidden = false;
+      $('passo-hand').classList.add('feito');
+      seletor.rebuild();
     } catch (err) {
       console.error(err);
-      alert(`❌ Erro ao processar o arquivo: ${err.message}`);
+      aviso(`A análise falhou: ${err.message}`, 'erro');
+      carregando(btn, false);
+      ocupado = false;
+      return;
+    }
+    carregando(btn, false);
+
+    // Edifícios atingidos (Google Open Buildings): leva mais tempo, roda depois.
+    const cont = $('buildings-count');
+    cont.className = 'metrica-valor carregando';
+    cont.textContent = 'calculando…';
+    try {
+      const resp = await fetch('/analyze-buildings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ geometry: currentGeometry, handValue: hand }),
+      });
+      if (!resp.ok) throw new Error(await lerErro(resp));
+      const data = await resp.json();
+      const feicoes = (data.features || []).filter((f) => f.geometry && !/Point/.test(f.geometry.type));
+
+      cont.className = 'metrica-valor';
+      cont.textContent = Number(data.buildingsAffected || 0).toLocaleString('pt-BR');
+      if (feicoes.length) {
+        buildingsLayer = L.geoJSON(feicoes, {
+          style: { color: '#ff3b30', weight: 1.5, fillColor: '#ff3b30', fillOpacity: 0.35 },
+        }).addTo(map);
+        if (data.buildingsAffected > feicoes.length) {
+          aviso(`O mapa mostra ${feicoes.length.toLocaleString('pt-BR')} dos ${Number(data.buildingsAffected).toLocaleString('pt-BR')} edifícios atingidos.`);
+        }
+      }
+      seletor.rebuild();
+    } catch (err) {
+      console.error(err);
+      cont.className = 'metrica-valor carregando';
+      cont.textContent = 'indisponível';
+    } finally {
+      ocupado = false;
     }
   });
 
-// ──────────────── 5. Botão Analisar HAND ─────────────
-  document.getElementById('analyze').addEventListener('click', async () => {
-  const handValue = document.getElementById('hand-value').value;
-  if (!currentGeometry) return alert('⚠️ Desenhe ou envie uma área primeiro.');
-  if (!handValue) return alert('⚠️ Defina um valor de HAND.');
-
-  const name = localStorage.getItem('userName');
-  const email = localStorage.getItem('userEmail');
-
-  try {
-    const response = await fetch('/analyze-hand', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        geometry: currentGeometry,
-        handValue: parseFloat(handValue),
-        name,
-        email
-      })
-    });
-
-    if (!response.ok) throw new Error(await response.text());
-    const data = await response.json();
-
-    document.getElementById('result').innerText =
-      `🌊 Área inundada estimada: ${data.floodedArea_km2} km²`;
-
-    const tileUrl = buildTileUrl(data.mapId);
-    if (window.floodLayer) map.removeLayer(window.floodLayer);
-    window.floodLayer = L.tileLayer(tileUrl, { opacity: 0.6 }).addTo(map);
-    layerControl.addOverlay(window.floodLayer, `Inundação HAND (${handValue} m)`);
-
-    const buildingsCard = document.getElementById('buildings-card');
-    const buildingsText = document.getElementById('buildings-count');
-    buildingsCard.style.display = 'block';
-    buildingsText.innerText = '⏳ Calculando...';
-
-    const buildingsResp = await fetch('/analyze-buildings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ geometry: currentGeometry, handValue: parseFloat(handValue) })
-    });
-
-    if (!buildingsResp.ok) {
-      buildingsText.innerText = '⚠️ Erro ao calcular edifícios';
-      return;
-    }
-
-    const buildingsData = await buildingsResp.json();
-
-    if (window.buildingsLayer) map.removeLayer(window.buildingsLayer);
-    if (buildingsData.features && buildingsData.features.length > 0) {
-      window.buildingsLayer = L.geoJSON(buildingsData.features, {
-        style: styleRed,
-        pointToLayer: () => null,
-        filter: f => f.geometry.type !== 'Point' && f.geometry.type !== 'MultiPoint'
-      }).addTo(map);
-
-      layerControl.addOverlay(window.buildingsLayer, 'Edifícios Atingidos');
-      buildingsText.innerText = `${buildingsData.buildingsAffected.toLocaleString()} edifícios afetados`;
-    } else {
-      buildingsCard.style.display = 'none';
-    }
-
-  } catch (err) {
-    console.error(err);
-    alert(`❌ Erro na análise: ${err.message}`);
-  }
-});
-
-  // ──────────────── 6. Botão de Download ───────────────
-  document.getElementById('download').addEventListener('click', async () => {
-    const handValue = document.getElementById('hand-value').value;
-    if (!currentGeometry) return alert('⚠️ Desenhe ou envie uma área primeiro.');
-    if (!handValue) return alert('⚠️ Defina um valor de HAND.');
-
+  // ---------------------------------------------------------------- Download
+  $('download').addEventListener('click', async () => {
+    const hand = valorHand();
+    if (!currentGeometry || hand === null) return;
+    const btn = $('download');
+    carregando(btn, true, 'Gerando o arquivo…');
     try {
       const resp = await fetch('/export-flood', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ geometry: currentGeometry, handValue: parseFloat(handValue) })
+        body: JSON.stringify({ geometry: currentGeometry, handValue: hand }),
       });
-
-      if (!resp.ok) throw new Error(await resp.text());
+      if (!resp.ok) throw new Error(await lerErro(resp));
       const { url, warning } = await resp.json();
-
-      if (url) {
-        if (warning) alert(warning);
-        window.open(url, '_blank');
-      } else {
-        alert('⚠️ URL de download não gerada.');
-      }
+      if (!url) throw new Error('O Earth Engine não devolveu o link de download.');
+      aviso(warning || 'Download iniciado.', warning ? 'atencao' : 'ok');
+      window.open(url, '_blank', 'noopener');
     } catch (err) {
-      console.error('❌ Erro ao gerar o download:', err);
-      alert(`❌ Erro ao gerar download: ${err.message}`);
+      console.error(err);
+      aviso(`Não foi possível gerar o download: ${err.message}`, 'erro');
+    } finally {
+      carregando(btn, false);
     }
   });
 
-});
+  // ---------------------------------------------------------------- Nova análise
+  $('reset').addEventListener('click', () => {
+    limparResultado();
+    drawnItems.clearLayers();
+    currentGeometry = null;
+    $('area-info').hidden = true;
+    document.querySelectorAll('.passo.feito').forEach((p) => p.classList.remove('feito'));
+    aviso('');
+    seletor.rebuild();
+  });
 
-// ──────────────── 7. Modal de boas-vindas ───────────────
-document.addEventListener('DOMContentLoaded', () => {
-  const modalShown = localStorage.getItem('hideWelcomeModal');
-  if (!modalShown) {
-    const modal = new bootstrap.Modal(document.getElementById('welcomeModal'));
-    modal.show();
+  // ---------------------------------------------------------------- Tutorial
+  // Capturas reais do app: análise da região da Arena do Grêmio (Humaitá, Porto Alegre), HAND ≤ 5 m.
+  const PASSOS = [
+    {
+      titulo: 'Onde a água pode chegar',
+      texto: 'O modelo HAND mede a altura de cada ponto do terreno acima do curso d\'água mais próximo. Quanto menor essa altura, maior a chance de a água chegar ali numa cheia. Veja em 5 passos como usar a plataforma, com o exemplo da região da Arena do Grêmio, no Humaitá, em Porto Alegre.',
+    },
+    {
+      titulo: 'Defina a área de estudo',
+      texto: 'Clique em Polígono ou Retângulo e desenhe no mapa. No polígono, clique em cada vértice e feche no primeiro ponto. Se já tiver o limite pronto, envie um shapefile (.zip), KML, KMZ ou GeoJSON.',
+    },
+    {
+      titulo: 'Escolha a altura acima da drenagem',
+      texto: 'Arraste a barra ou digite o valor em metros. Toda área até essa altura acima do rio mais próximo entra como inundável. Valores de 1 a 5 m marcam as várzeas; valores maiores simulam cheias mais extremas.',
+    },
+    {
+      titulo: 'Calcule a área inundável',
+      texto: 'Clique em Calcular área inundável. O Earth Engine processa a área e o mapa mostra a mancha em azul. O painel traz a área inundável em km².',
+    },
+    {
+      titulo: 'Veja os edifícios atingidos',
+      texto: 'Em seguida, a plataforma cruza a mancha com o Google Open Buildings e conta os edifícios atingidos. Eles aparecem em vermelho no mapa; aproxime para ver cada um.',
+    },
+    {
+      titulo: 'Troque o mapa base e baixe o resultado',
+      texto: 'Em Mapa base, escolha satélite, relevo, ruas ou escuro e ligue ou desligue as camadas, como a hidrografia da ANA. Use Baixar GeoTIFF para levar a mancha para o QGIS ou ArcGIS, e Nova análise para recomeçar.',
+    },
+  ];
 
-    document.getElementById('welcomeOkBtn').addEventListener('click', () => {
-      if (document.getElementById('dontShowAgain').checked) {
-        localStorage.setItem('hideWelcomeModal', 'true');
-      }
-      modal.hide();
-    });
+  const dialogo = $('welcomeModal');
+  let passo = 0;
+  $('tut-pontos').innerHTML = PASSOS.map(() => '<span></span>').join('');
+
+  function mostrarPasso(i) {
+    passo = Math.max(0, Math.min(i, PASSOS.length - 1));
+    const p = PASSOS[passo];
+    $('tut-img').src = `tutorial/passo-${passo}.webp`;
+    $('tut-img').alt = passo === 0 ? 'Resultado de exemplo: mancha de inundação na região da Arena do Grêmio'
+      : `Captura do passo ${passo}: ${p.titulo}`;
+    $('tut-contador').textContent = passo === 0 ? 'Como usar' : `Passo ${passo} de ${PASSOS.length - 1}`;
+    $('tut-titulo').textContent = p.titulo;
+    $('tut-texto').textContent = p.texto;
+    $('tut-voltar').style.visibility = passo === 0 ? 'hidden' : 'visible';
+    $('tut-avancar').textContent = passo === 0 ? 'Ver o passo a passo'
+      : passo === PASSOS.length - 1 ? 'Começar' : 'Próximo';
+    $('tut-pontos').querySelectorAll('span').forEach((s, k) => s.classList.toggle('ativo', k === passo));
   }
-});
 
+  // Pré-carrega as capturas para a troca de passo não piscar.
+  PASSOS.forEach((_, k) => { const im = new Image(); im.src = `tutorial/passo-${k}.webp`; });
+
+  $('tut-voltar').addEventListener('click', () => mostrarPasso(passo - 1));
+  $('tut-avancar').addEventListener('click', () => {
+    if (passo === PASSOS.length - 1) dialogo.close(); else mostrarPasso(passo + 1);
+  });
+  $('tut-fechar').addEventListener('click', () => dialogo.close());
+  dialogo.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') mostrarPasso(passo + 1);
+    if (e.key === 'ArrowLeft') mostrarPasso(passo - 1);
+  });
+
+  const abrirDialogo = () => {
+    mostrarPasso(0);
+    if (typeof dialogo.showModal === 'function') dialogo.showModal();
+  };
+  $('btn-sobre').addEventListener('click', abrirDialogo);
+  dialogo.addEventListener('close', () => {
+    if ($('dontShowAgain').checked) {
+      try { localStorage.setItem('hideWelcomeModal', 'true'); } catch { /* sem armazenamento */ }
+    }
+  });
+  let esconder = false;
+  try { esconder = !!localStorage.getItem('hideWelcomeModal'); } catch { /* sem armazenamento */ }
+  if (!esconder) abrirDialogo();
+})();

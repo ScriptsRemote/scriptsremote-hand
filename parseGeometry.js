@@ -11,7 +11,7 @@ import * as turf from '@turf/turf';
  */
 function stripZAndTruncate(geometry, digits = 6) {
   if (!geometry || !geometry.coordinates) {
-    throw new Error('❌ Geometria não encontrada ou malformada no arquivo.');
+    throw new Error('Geometria não encontrada ou malformada no arquivo.');
   }
 
   const truncate = n => parseFloat(n.toFixed(digits));
@@ -34,7 +34,7 @@ function mergeGeometries(features) {
     .filter(f => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'));
 
   if (polygons.length === 0) {
-    throw new Error('❌ Nenhuma geometria do tipo Polígono encontrada.');
+    throw new Error('Nenhuma geometria do tipo Polígono encontrada.');
   }
 
   let merged = polygons[0];
@@ -42,7 +42,7 @@ function mergeGeometries(features) {
     try {
       merged = turf.union(merged, polygons[i]);
     } catch (err) {
-      console.warn(`⚠️ Erro ao unir feições: ${err.message}`);
+      console.warn(`Erro ao unir feições: ${err.message}`);
     }
   }
 
@@ -59,7 +59,7 @@ export async function parseUploadedGeometry(fileBuffer, fileName) {
   if (ext === '.zip') {
     const geojson = await shp(fileBuffer);
     if (!geojson || !geojson.features || geojson.features.length === 0) {
-      throw new Error('❌ Nenhuma feição encontrada no Shapefile.');
+      throw new Error('Nenhuma feição encontrada no Shapefile.');
     }
     features = geojson.features;
   }
@@ -69,7 +69,7 @@ export async function parseUploadedGeometry(fileBuffer, fileName) {
     if (ext === '.kmz') {
       const zip = await JSZip.loadAsync(fileBuffer);
       const kmlFile = Object.keys(zip.files).find(f => f.toLowerCase().endsWith('.kml'));
-      if (!kmlFile) throw new Error('❌ KMZ não contém arquivo KML.');
+      if (!kmlFile) throw new Error('KMZ não contém arquivo KML.');
       kmlText = await zip.files[kmlFile].async('text');
     } else {
       kmlText = fileBuffer.toString();
@@ -79,7 +79,7 @@ export async function parseUploadedGeometry(fileBuffer, fileName) {
     const converted = toGeoJSON.kml(dom);
 
     if (!converted || !converted.features || converted.features.length === 0) {
-      throw new Error('❌ Nenhuma feição encontrada no KML/KMZ.');
+      throw new Error('Nenhuma feição encontrada no KML/KMZ.');
     }
     features = converted.features;
   }
@@ -89,14 +89,14 @@ export async function parseUploadedGeometry(fileBuffer, fileName) {
     const geojson = JSON.parse(jsonText);
 
     if (!geojson || !geojson.features || geojson.features.length === 0) {
-      throw new Error('❌ Nenhuma feição encontrada no GeoJSON.');
+      throw new Error('Nenhuma feição encontrada no GeoJSON.');
     }
 
     features = geojson.features;
   }
 
   if (features.length === 0) {
-    throw new Error('❌ Formato não suportado ou feições vazias.');
+    throw new Error('Formato não suportado ou feições vazias.');
   }
 
   // Unir múltiplas feições em uma geometria e simplificar
