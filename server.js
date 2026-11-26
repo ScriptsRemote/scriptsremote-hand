@@ -6,6 +6,7 @@ import { parseUploadedGeometry } from './parseGeometry.js';
 import path from 'path';
 import { authenticateEE, ee } from './gee.js';
 import nodemailer from 'nodemailer';
+import { limitesDeUso } from './limites.js';
 
 // Variáveis de ambiente: ver .env.example. No computador são lidas do .env;
 // no Render vêm do painel (Environment). Credenciais nunca ficam no código.
@@ -52,6 +53,9 @@ app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use(fileUpload());
 app.use(express.static('public'));
+
+// Limites de uso das análises: área até 20.000 ha e até 5 áreas diferentes por IP por dia (limites.js)
+app.use(limitesDeUso);
 
 // Ping externo (UptimeRobot a cada ~10 min, somente para o Render): mantém o
 // serviço acordado no plano grátis. Não chama o GEE nem envia e-mail.

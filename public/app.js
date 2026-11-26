@@ -33,10 +33,16 @@
     }
   }
 
+  // O servidor responde texto ou JSON { error } (limites de uso: área grande, limite diário)
   async function lerErro(resp) {
     const t = (await resp.text()).trim();
+    try { const j = JSON.parse(t); if (j && j.error) return j.error; } catch { /* texto simples */ }
     return t || `Erro ${resp.status}`;
   }
+
+  // Limites de uso (os mesmos do servidor, em limites.js)
+  const LIMITE_AREA_HA = 20000;
+  const fmtHa = (ha) => ha.toLocaleString('pt-BR', { maximumFractionDigits: ha < 10 ? 1 : 0 });
 
   // ---------------------------------------------------------------- Mapa
   const map = L.map('map', {
@@ -211,15 +217,26 @@
   }
 
   // ---------------------------------------------------------------- Área de estudo
-  function formatarArea(geom) {
-    try {
-      const km2 = turf.area({ type: 'Feature', geometry: geom, properties: {} }) / 1e6;
-      return km2 >= 100 ? `${Math.round(km2).toLocaleString('pt-BR')} km²`
-        : `${km2.toLocaleString('pt-BR', { maximumFractionDigits: 2 })} km²`;
-    } catch { return ''; }
+  function areaHa(geom) {
+    try { return turf.area({ type: 'Feature', geometry: geom, properties: {} }) / 1e4; } catch { return null; }
   }
 
+  function formatarArea(ha) {
+    if (ha == null) return '';
+    const km2 = ha / 100;
+    const txtKm2 = km2 >= 100 ? Math.round(km2).toLocaleString('pt-BR')
+      : km2.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+    return `${txtKm2} km² (${fmtHa(ha)} ha)`;
+  }
+
+  // Devolve false (e descarta a área) se passar do limite de 20.000 ha.
   function definirArea(geom, layer) {
+    const ha = areaHa(geom);
+    if (ha != null && ha > LIMITE_AREA_HA) {
+      aviso(`A área tem ${fmtHa(ha)} ha e o limite é ${fmtHa(LIMITE_AREA_HA)} ha por análise. `
+        + 'Desenhe ou envie uma área menor.', 'erro');
+      return false;
+    }
     limparResultado();
     drawnItems.clearLayers();
     layer.setStyle?.(ESTILO_AREA);
@@ -227,10 +244,11 @@
     currentGeometry = geom;
     map.fitBounds(drawnItems.getBounds(), { padding: [40, 40], maxZoom: 15 });
     const info = $('area-info');
-    info.textContent = `Área definida · ${formatarArea(geom)}`;
+    info.textContent = `Área definida · ${formatarArea(ha)}`;
     info.hidden = false;
     $('passo-area').classList.add('feito');
     seletor.rebuild();
+    return true;
   }
 
   // ---------------------------------------------------------------- Ferramentas de desenho
@@ -476,8 +494,9 @@
         { type: 'Feature', geometry: data.geometry, properties: {} },
         { tolerance: 0.005, highQuality: false },
       ).geometry;
-      definirArea(simplificada, L.geoJSON(simplificada, { style: ESTILO_AREA }));
-      aviso(`Área carregada de ${file.name} (contorno simplificado).`, 'ok');
+      if (definirArea(simplificada, L.geoJSON(simplificada, { style: ESTILO_AREA }))) {
+        aviso(`Área carregada de ${file.name} (contorno simplificado).`, 'ok');
+      }
     } catch (err) {
       console.error(err);
       aviso(`Não foi possível ler o arquivo: ${err.message}`, 'erro');
@@ -644,7 +663,7 @@
   const PASSOS = [
     {
       titulo: 'Onde a água pode chegar',
-      texto: 'O modelo HAND mede a altura de cada ponto do terreno acima do curso d\'água mais próximo. Quanto menor essa altura, maior a chance de a água chegar ali numa cheia. Veja em 5 passos como usar a plataforma, com o exemplo da região da Arena do Grêmio, no Humaitá, em Porto Alegre.',
+      texto: 'O modelo HAND mede a altura de cada ponto do terreno acima do curso d\'água mais próximo. Quanto menor essa altura, maior a chance de a água chegar ali numa cheia. Veja em 5 passos como usar a plataforma, com o exemplo da região da Arena do Grêmio, no Humaitá, em Porto Alegre. Antes de começar, confira os limites de uso:',
     },
     {
       titulo: 'Defina a área de estudo',
@@ -681,6 +700,7 @@
     $('tut-contador').textContent = passo === 0 ? 'Como usar' : `Passo ${passo} de ${PASSOS.length - 1}`;
     $('tut-titulo').textContent = p.titulo;
     $('tut-texto').textContent = p.texto;
+    $('tut-limites').hidden = passo !== 0;
     $('tut-voltar').style.visibility = passo === 0 ? 'hidden' : 'visible';
     $('tut-avancar').textContent = passo === 0 ? 'Ver o passo a passo'
       : passo === PASSOS.length - 1 ? 'Começar' : 'Próximo';
