@@ -1,0 +1,23 @@
+# Configuração do Render. As chaves são pedidas no painel (sync: false).
+# Serviço já criado manualmente: o Render só lê este arquivo via Blueprint; nesse caso,
+# ajuste no painel: Settings › Health Check Path = /healthz.
+#
+# Manter acordado (plano grátis dorme após 15 min sem uso): UptimeRobot, monitor HTTP(s)
+# a cada 10 min apontando SOMENTE para https://scriptsremote-hand.onrender.com/healthz
+services:
+  - type: web
+    name: scriptsremote-hand
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: ACCESS_EMAIL_TO
+        sync: false

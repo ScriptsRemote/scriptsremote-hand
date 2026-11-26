@@ -4,6 +4,9 @@
   "type": "module",
   "description": "WebGIS HAND flood estimation using Google Earth Engine and Node.js",
   "main": "server.js",
+  "engines": {
+    "node": ">=20.12"
+  },
   "scripts": {
     "start": "node server.js"
   },

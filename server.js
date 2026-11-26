@@ -7,21 +7,30 @@ import path from 'path';
 import { authenticateEE, ee } from './gee.js';
 import nodemailer from 'nodemailer';
 
+// Variáveis de ambiente: ver .env.example. No computador são lidas do .env;
+// no Render vêm do painel (Environment). Credenciais nunca ficam no código.
+try { process.loadEnvFile(); } catch { /* sem .env: usa as variáveis da nuvem */ }
 
-const transporter = nodemailer.createTransport({
-  host: 'smtp.gmail.com',
-  port: 587,
-  secure: false, // ← STARTTLS
-  auth: {
-    user: 'scriptsremotesensing@gmail.com',
-    pass: '***SENHA-REMOVIDA***'  // nunca use sua senha normal! Use senha de app (veja abaixo)
-  }
-});
+const SMTP_USER = process.env.SMTP_USER;
+const SMTP_PASS = process.env.SMTP_PASS;
+const ACCESS_EMAIL_TO = process.env.ACCESS_EMAIL_TO || SMTP_USER;
+
+const transporter = SMTP_USER && SMTP_PASS
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT) || 587,
+      secure: false, // STARTTLS
+      auth: { user: SMTP_USER, pass: SMTP_PASS } // senha de app do Gmail, não a senha normal
+    })
+  : null;
+
+if (!transporter) console.warn('[aviso] SMTP_USER / SMTP_PASS não definidas: os acessos não serão enviados por e-mail.');
 
 function sendAccessEmail(name, email) {
+  if (!transporter) return;
   const mailOptions = {
-    from: 'scriptsremotesensing@gmail.com',
-    to: 'scriptsremotesensing@gmail.com',
+    from: SMTP_USER,
+    to: ACCESS_EMAIL_TO,
     subject: '📝 Novo acesso à plataforma HAND',
     text: `Nome: ${name}\nEmail: ${email}\nData: ${new Date().toLocaleString()}`
   };
@@ -44,7 +53,14 @@ app.use(express.json({ limit: '10mb' }));
 app.use(fileUpload());
 app.use(express.static('public'));
 
-app.get('/health', (_req, res) => res.status(200).send('OK'));
+// Ping externo (UptimeRobot a cada ~10 min, somente para o Render): mantém o
+// serviço acordado no plano grátis. Não chama o GEE nem envia e-mail.
+const health = (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true });
+};
+app.get('/healthz', health);
+app.get('/health', health); // compatibilidade com o endereço antigo
 
 await authenticateEE();
 console.log('✅ GEE autenticado com sucesso');

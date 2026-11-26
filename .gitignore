@@ -1,3 +1,8 @@
 # Ignora a chave privada da pasta superados
 superados/.private-key.json
 .cache/puppeteer/
+# Variáveis de ambiente e credenciais (nunca no GitHub)
+.env
+.env.*
+!.env.example
+private-key.json
