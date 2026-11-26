@@ -443,8 +443,62 @@ button, input { font: inherit; color: inherit; }
 #map .lc-linha input { margin: 0; accent-color: var(--brand-tx); }
 #map .lc-amostra { width: 12px; height: 12px; flex: none; border-radius: 3px; margin-left: auto; }
 
-/* Desenho */
-.leaflet-draw-tooltip { font-family: var(--font); }
+/* Barra de desenho sobre o mapa */
+#map .barra-desenho {
+  position: absolute;
+  left: 50%;
+  bottom: 28px;
+  z-index: 1000;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--flutuante);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  color: var(--txt-2);
+}
+#map .barra-desenho[hidden] { display: none; }
+#map .barra-dica { line-height: 1.35; }
+#map .barra-botoes { display: flex; gap: 6px; flex: none; }
+#map .barra-botoes button {
+  min-height: 34px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#map .barra-botoes button:hover { background: var(--bg-2); }
+#map .barra-botoes button.primario { border-color: var(--brand-dk); background: var(--brand-dk); color: #fff; }
+#map .barra-botoes button[hidden] { display: none; }
+#map .resumo-mapa.oculto-desenho { display: none !important; }
+
+/* Resumo do resultado sobre o mapa: só no celular */
+#map .resumo-mapa {
+  display: none;
+  margin: 0 0 10px 10px;
+  padding: 8px 12px;
+  gap: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--flutuante);
+  box-shadow: 0 2px 10px rgba(17, 24, 31, .16);
+  font-size: 12.5px;
+  color: var(--txt-2);
+}
+#map .resumo-mapa span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+#map .resumo-mapa b { color: var(--txt); font-variant-numeric: tabular-nums; }
+#map .resumo-mapa i { width: 10px; height: 10px; border-radius: 2px; }
+#map .resumo-mapa i.agua { background: var(--agua); }
+#map .resumo-mapa i.edif { border: 2px solid var(--edif); }
 
 /* ---------------------------------------------------------------- Tutorial */
 dialog.tutorial {
@@ -511,4 +565,10 @@ dialog.tutorial::backdrop { background: rgba(24, 28, 32, .45); }
   #map { flex: none; width: 100%; height: 58vh; min-height: 320px; }
   #painel { width: 100%; height: auto; border-right: 0; border-top: 1px solid var(--line); }
   .painel-corpo { overflow: visible; }
+  #map .resumo-mapa:not([hidden]) { display: flex; }
+  #map .barra-desenho { flex-direction: column; align-items: stretch; gap: 8px; bottom: 16px; width: calc(100% - 24px); padding: 10px; }
+  #map .barra-botoes button { flex: 1; min-height: 40px; }
+  #map .leaflet-control-scale { display: none; }   /* a escala disputaria o canto com o resumo */
+  .painel-topo { padding: 14px 20px 12px; }
+  .painel-topo h1 { margin-top: 10px; }
 }

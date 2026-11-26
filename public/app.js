@@ -114,20 +114,6 @@
   const drawnItems = new L.FeatureGroup().addTo(map);
   const ESTILO_AREA = { color: '#fbbf24', weight: 2.5, fillOpacity: 0.06 };
 
-  // Dicas do desenho em português
-  const dl = L.drawLocal.draw.handlers;
-  dl.polygon.tooltip = {
-    start: 'Clique para começar o polígono.',
-    cont: 'Clique para marcar o próximo vértice.',
-    end: 'Clique no primeiro ponto para fechar.',
-  };
-  dl.polyline.error = '<strong>Erro:</strong> as bordas não podem se cruzar.';
-  dl.rectangle.tooltip = { start: 'Clique e arraste para desenhar o retângulo.' };
-  dl.simpleshape.tooltip = { end: 'Solte o mouse para terminar.' };
-  L.drawLocal.draw.toolbar.actions = { title: 'Cancelar o desenho', text: 'Cancelar' };
-  L.drawLocal.draw.toolbar.finish = { title: 'Terminar o desenho', text: 'Terminar' };
-  L.drawLocal.draw.toolbar.undo = { title: 'Apagar o último ponto', text: 'Apagar último ponto' };
-
   // ---------------------------------------------------------------- Seletor de camadas
   const SVG_CAMADAS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5M2 12l10 5 10-5"/></svg>';
 
@@ -204,6 +190,26 @@
   const seletor = new Seletor().addTo(map);
   L.control.zoom({ position: 'topright' }).addTo(map);
 
+  // Resumo do resultado sobre o mapa (só aparece no celular, onde o painel fica abaixo do mapa)
+  const Resumo = L.Control.extend({
+    options: { position: 'bottomleft' },
+    onAdd() {
+      const el = L.DomUtil.create('div', 'resumo-mapa');
+      el.hidden = true;
+      el.setAttribute('aria-hidden', 'true');
+      L.DomEvent.disableClickPropagation(el);
+      return el;
+    },
+  });
+  const resumo = new Resumo().addTo(map);
+  function mostrarResumo(area, edificios) {
+    const el = resumo.getContainer();
+    if (area == null) { el.hidden = true; return; }
+    el.innerHTML = `<span><i class="agua"></i><b>${area}</b> km²</span>`
+      + `<span><i class="edif"></i><b>${edificios ?? '…'}</b> edifícios</span>`;
+    el.hidden = false;
+  }
+
   // ---------------------------------------------------------------- Área de estudo
   function formatarArea(geom) {
     try {
@@ -227,34 +233,229 @@
     seletor.rebuild();
   }
 
-  const desenho = {
-    poligono: new L.Draw.Polygon(map, { shapeOptions: ESTILO_AREA, showArea: false, allowIntersection: false }),
-    retangulo: new L.Draw.Rectangle(map, { shapeOptions: ESTILO_AREA, showArea: false }),
-  };
+  // ---------------------------------------------------------------- Ferramentas de desenho
+  // Próprias, com eventos de ponteiro: funcionam igual com mouse e com o dedo. (O leaflet-draw não
+  // respondia ao arrasto por toque no Leaflet 1.9 e, no celular, engolia o primeiro toque depois do polígono.)
+  const cont = map.getContainer();
+  const COR = '#fbbf24';
+
+  // Barra sobre o mapa enquanto desenha: dica + Desfazer / Concluir / Cancelar
+  const barra = L.DomUtil.create('div', 'barra-desenho', cont);
+  barra.hidden = true;
+  barra.innerHTML = `
+    <span class="barra-dica"></span>
+    <div class="barra-botoes">
+      <button type="button" data-acao="desfazer">Desfazer</button>
+      <button type="button" data-acao="concluir" class="primario">Concluir</button>
+      <button type="button" data-acao="cancelar">Cancelar</button>
+    </div>`;
+  L.DomEvent.disableClickPropagation(barra);
+  L.DomEvent.disableScrollPropagation(barra);
+  ['pointerdown', 'pointerup'].forEach((t) => barra.addEventListener(t, (e) => e.stopPropagation()));
+  function mostrarBarra(dica, { desfazer = false, concluir = false } = {}) {
+    if (dica == null) { barra.hidden = true; return; }
+    barra.querySelector('.barra-dica').textContent = dica;
+    barra.querySelector('[data-acao="desfazer"]').hidden = !desfazer;
+    barra.querySelector('[data-acao="concluir"]').hidden = !concluir;
+    barra.hidden = false;
+  }
+
+  function concluirDesenho(camada) {
+    pararDesenho();
+    aviso('');
+    definirArea(camada.toGeoJSON().geometry, camada);
+  }
+
+  // Polígono: toque/clique marca vértice; arrastar move o mapa; fecha no primeiro ponto ou em Concluir.
+  const poligono = (() => {
+    let ativo = false;
+    let pts = [];
+    let inicio = null;
+    let linha = null;
+    let guia = null;
+    const marcas = L.layerGroup();
+
+    function atualizar(cursor) {
+      linha.setLatLngs(pts);
+      guia.setLatLngs(cursor && pts.length ? [pts[pts.length - 1], cursor] : []);
+      const n = pts.length;
+      mostrarBarra(
+        n === 0 ? 'Toque ou clique no mapa para marcar o primeiro vértice.'
+          : n < 3 ? 'Marque o próximo vértice.'
+            : 'Feche no primeiro ponto ou toque em Concluir.',
+        { desfazer: n > 0, concluir: n >= 3 },
+      );
+    }
+    function down(e) {
+      if (!e.isPrimary || e.target.closest('.leaflet-control, .barra-desenho')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      inicio = { x: e.clientX, y: e.clientY };
+    }
+    function up(e) {
+      if (!inicio || !e.isPrimary) return;
+      const arrastou = Math.hypot(e.clientX - inicio.x, e.clientY - inicio.y) > 8;
+      inicio = null;
+      if (arrastou) return;   // foi um arrasto do mapa, não um vértice
+      const p = map.mouseEventToContainerPoint(e);
+      if (pts.length >= 3 && map.latLngToContainerPoint(pts[0]).distanceTo(p) < (e.pointerType === 'mouse' ? 12 : 24)) {
+        concluir();
+        return;
+      }
+      const ll = map.containerPointToLatLng(p);
+      pts.push(ll);
+      L.circleMarker(ll, {
+        radius: pts.length === 1 ? 7 : 5, color: '#fff', weight: 2, fillColor: COR, fillOpacity: 1, interactive: false,
+      }).addTo(marcas);
+      atualizar();
+    }
+    function move(e) {
+      if (e.pointerType === 'mouse' && pts.length) atualizar(map.mouseEventToLatLng(e));
+    }
+    function concluir() {
+      if (pts.length < 3) return;
+      const camada = L.polygon(pts.slice(), ESTILO_AREA);
+      if (turf.kinks(camada.toGeoJSON()).features.length) {
+        mostrarBarra('As bordas se cruzam. Desfaça o último ponto e tente de novo.', { desfazer: true, concluir: false });
+        return;
+      }
+      concluirDesenho(camada);
+    }
+    function desfazer() {
+      if (!pts.length) return;
+      pts.pop();
+      const ms = marcas.getLayers();
+      marcas.removeLayer(ms[ms.length - 1]);
+      atualizar();
+    }
+    function enable() {
+      if (ativo) return;
+      ativo = true;
+      pts = [];
+      linha = L.polyline([], { color: COR, weight: 2.5, interactive: false }).addTo(map);
+      guia = L.polyline([], { color: COR, weight: 1.5, dashArray: '4 6', interactive: false }).addTo(map);
+      marcas.addTo(map);
+      map.doubleClickZoom.disable();
+      cont.style.cursor = 'crosshair';
+      cont.addEventListener('pointerdown', down, true);
+      cont.addEventListener('pointerup', up, true);
+      cont.addEventListener('pointermove', move, true);
+      atualizar();
+    }
+    function disable() {
+      if (!ativo) return;
+      ativo = false;
+      map.removeLayer(linha);
+      map.removeLayer(guia);
+      marcas.clearLayers();
+      map.removeLayer(marcas);
+      map.doubleClickZoom.enable();
+      cont.style.cursor = '';
+      cont.removeEventListener('pointerdown', down, true);
+      cont.removeEventListener('pointerup', up, true);
+      cont.removeEventListener('pointermove', move, true);
+    }
+    return { enable, disable, concluir, desfazer };
+  })();
+
+  // Retângulo: arrastar desenha (o mapa fica parado enquanto a ferramenta está ligada).
+  const retangulo = (() => {
+    let ativo = false;
+    let inicio = null;
+    let temp = null;
+    let ponteiro = null;
+    const ponto = (e) => map.mouseEventToLatLng(e);
+
+    function down(e) {
+      if (!e.isPrimary || e.target.closest('.leaflet-control, .barra-desenho')) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      ponteiro = e.pointerId;
+      cont.setPointerCapture?.(e.pointerId);
+      inicio = ponto(e);
+      temp = L.rectangle(L.latLngBounds(inicio, inicio), { ...ESTILO_AREA, interactive: false }).addTo(map);
+    }
+    function move(e) {
+      if (!temp || e.pointerId !== ponteiro) return;
+      e.preventDefault();
+      temp.setBounds(L.latLngBounds(inicio, ponto(e)));
+    }
+    function up(e) {
+      if (!temp || e.pointerId !== ponteiro) return;
+      const b = L.latLngBounds(inicio, ponto(e));
+      map.removeLayer(temp);
+      temp = null;
+      const a = map.latLngToContainerPoint(b.getNorthWest());
+      const z = map.latLngToContainerPoint(b.getSouthEast());
+      if (Math.abs(z.x - a.x) < 10 || Math.abs(z.y - a.y) < 10) return;   // toque curto: segue esperando
+      concluirDesenho(L.rectangle(b, ESTILO_AREA));
+    }
+    function enable() {
+      if (ativo) return;
+      ativo = true;
+      map.dragging.disable();
+      cont.style.cursor = 'crosshair';
+      cont.style.touchAction = 'none';
+      cont.addEventListener('pointerdown', down, true);
+      cont.addEventListener('pointermove', move, true);
+      cont.addEventListener('pointerup', up, true);
+      cont.addEventListener('pointercancel', up, true);
+      mostrarBarra('Arraste no mapa, com o mouse ou o dedo, para desenhar o retângulo.');
+    }
+    function disable() {
+      if (!ativo) return;
+      ativo = false;
+      if (temp) { map.removeLayer(temp); temp = null; }
+      map.dragging.enable();
+      cont.style.cursor = '';
+      cont.style.touchAction = '';
+      cont.removeEventListener('pointerdown', down, true);
+      cont.removeEventListener('pointermove', move, true);
+      cont.removeEventListener('pointerup', up, true);
+      cont.removeEventListener('pointercancel', up, true);
+    }
+    return { enable, disable };
+  })();
+
+  const desenho = { poligono, retangulo };
+
+  function pararDesenho() {
+    Object.values(desenho).forEach((d) => d.disable());
+    mostrarBarra(null);
+    $('btn-poligono').classList.remove('ativo');
+    $('btn-retangulo').classList.remove('ativo');
+    resumo.getContainer().classList.remove('oculto-desenho');
+  }
+
+  barra.addEventListener('click', (e) => {
+    const acao = e.target.closest('button')?.dataset.acao;
+    if (acao === 'desfazer') poligono.desfazer();
+    else if (acao === 'concluir') poligono.concluir();
+    else if (acao === 'cancelar') pararDesenho();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (barra.hidden || e.target.matches('input, textarea')) return;
+    if (e.key === 'Escape') pararDesenho();
+    else if (e.key === 'Enter') poligono.concluir();
+    else if (e.key === 'Backspace') { e.preventDefault(); poligono.desfazer(); }
+  });
+
+  // No celular o mapa fica em cima: sobe até ele quando for desenhar ou ver o resultado.
+  const celular = window.matchMedia('(max-width: 768px)');
+  const irParaMapa = () => { if (celular.matches) window.scrollTo({ top: 0, behavior: 'smooth' }); };
 
   function alternarDesenho(tipo) {
     const btn = $(tipo === 'poligono' ? 'btn-poligono' : 'btn-retangulo');
-    const ativo = btn.classList.contains('ativo');
-    Object.values(desenho).forEach((d) => d.disable());
-    if (!ativo) {
-      desenho[tipo].enable();
-      btn.classList.add('ativo');
-      aviso(tipo === 'poligono'
-        ? 'Clique no mapa para marcar os vértices. Clique no primeiro ponto para fechar.'
-        : 'Clique e arraste no mapa para desenhar o retângulo.');
-    }
+    const ligado = btn.classList.contains('ativo');
+    pararDesenho();
+    if (ligado) return;
+    aviso('');
+    btn.classList.add('ativo');
+    resumo.getContainer().classList.add('oculto-desenho');
+    desenho[tipo].enable();
+    irParaMapa();
   }
   $('btn-poligono').addEventListener('click', () => alternarDesenho('poligono'));
   $('btn-retangulo').addEventListener('click', () => alternarDesenho('retangulo'));
-
-  map.on(L.Draw.Event.DRAWSTOP, () => {
-    $('btn-poligono').classList.remove('ativo');
-    $('btn-retangulo').classList.remove('ativo');
-  });
-  map.on(L.Draw.Event.CREATED, (e) => {
-    aviso('');
-    definirArea(e.layer.toGeoJSON().geometry, e.layer);
-  });
 
   // Envio de arquivo (clique ou arrastar)
   async function enviarArquivo(file) {
@@ -317,6 +518,7 @@
     if (buildingsLayer) { map.removeLayer(buildingsLayer); buildingsLayer = null; }
     $('resultado').hidden = true;
     $('acoes').hidden = true;
+    mostrarResumo(null);
     seletor.rebuild();
   }
 
@@ -345,8 +547,11 @@
       const data = await resp.json();
 
       floodLayer = L.tileLayer(buildTileUrl(data.mapId), { opacity: 0.65, maxZoom: 20, maxNativeZoom: 18 }).addTo(map);
-      const km2 = Number(data.floodedArea_km2);
-      $('result').innerHTML = `${km2.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}<small>km²</small>`;
+      const km2 = Number(data.floodedArea_km2).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      $('result').innerHTML = `${km2}<small>km²</small>`;
+      mostrarResumo(km2, null);
+      map.fitBounds(drawnItems.getBounds(), { padding: [30, 30], maxZoom: 15 });
+      irParaMapa();
       $('resultado-cab').textContent = `Resultado para HAND ≤ ${hand.toLocaleString('pt-BR')} m`;
       $('resultado').hidden = false;
       $('acoes').hidden = false;
@@ -377,6 +582,7 @@
 
       cont.className = 'metrica-valor';
       cont.textContent = Number(data.buildingsAffected || 0).toLocaleString('pt-BR');
+      mostrarResumo($('result').firstChild.textContent, cont.textContent);
       if (feicoes.length) {
         buildingsLayer = L.geoJSON(feicoes, {
           style: { color: '#ff3b30', weight: 1.5, fillColor: '#ff3b30', fillOpacity: 0.35 },
@@ -390,6 +596,7 @@
       console.error(err);
       cont.className = 'metrica-valor carregando';
       cont.textContent = 'indisponível';
+      mostrarResumo($('result').firstChild.textContent, '–');
     } finally {
       ocupado = false;
     }
@@ -422,6 +629,7 @@
 
   // ---------------------------------------------------------------- Nova análise
   $('reset').addEventListener('click', () => {
+    pararDesenho();
     limparResultado();
     drawnItems.clearLayers();
     currentGeometry = null;
@@ -440,7 +648,7 @@
     },
     {
       titulo: 'Defina a área de estudo',
-      texto: 'Clique em Polígono ou Retângulo e desenhe no mapa. No polígono, clique em cada vértice e feche no primeiro ponto. Se já tiver o limite pronto, envie um shapefile (.zip), KML, KMZ ou GeoJSON.',
+      texto: 'No Retângulo, arraste no mapa com o mouse ou o dedo. No Polígono, toque ou clique em cada vértice e feche no primeiro ponto ou em Concluir. Se já tiver o limite pronto, envie um shapefile (.zip), KML, KMZ ou GeoJSON.',
     },
     {
       titulo: 'Escolha a altura acima da drenagem',
